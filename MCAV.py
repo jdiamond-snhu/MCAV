@@ -492,3 +492,160 @@ with tab_single:
         <div class="metric-card">
             <div class="metric-label">4. Downside Floor (If Misses)</div>
             <div class="metric-value" style="color: #b91c1c;">${downside_floor:,.2f}</div>
+            <div class="metric-sub">NAV₀ − {dilution_pct}% Dilution (-${dilution_cost_t:,.2f})</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # Heavy-Lifting Split Bar
+    st.subheader("⚖️ Which Side Is Doing the Heavy Lifting?")
+    if fair_value_0 > 0:
+        nav_weight = max(0.0, min(100.0, (nav_0 / fair_value_0) * 100.0))
+        cat_weight = 100.0 - nav_weight
+        st.progress(int(round(nav_weight)))
+        st.caption(
+            f"**{nav_weight:.1f}% Balance-Sheet Cash Floor (`NAV₀`)**  |  "
+            f"**{cat_weight:.1f}% Future Milestone Gains (`PV of Catalyst`)**"
+        )
+    else:
+        st.caption("Enter positive asset or milestone values to see the Floor vs. Upside weight split.")
+
+    # Step-by-Step Breakdown & Sensitivity Matrix
+    col_left, col_right = st.columns([1, 1.2])
+
+    with col_left:
+        st.subheader("🧮 Step-by-Step Equation Breakdown")
+        breakdown_df = pd.DataFrame({
+            "Component": [
+                "Baseline Cash Floor (NAV₀)",
+                f"Expected Bull Gain ({p_success_pct}% × ${mrv_t:,.2f})",
+                f"Expected Dilution Drag ({100 - p_success_pct}% × ${dilution_cost_t:,.2f})",
+                "Net Expected Catalyst Value at t",
+                f"Discount Factor (1 + {discount_rate_pct:.1f}%)^{t:.2f}",
+                "Present Value of Catalyst (t = 0)",
+                "Total Risk-Adjusted Fair Value₀",
+            ],
+            "Per-Share Value": [
+                f"${nav_0:,.2f}",
+                f"+${expected_bull_t:,.2f}",
+                f"-${expected_bear_t:,.2f}",
+                f"${net_expected_t:+,.2f}",
+                f"{discount_factor:.3f}x",
+                f"${pv_catalyst:+,.2f}",
+                f"${fair_value_0:,.2f}",
+            ],
+        })
+        st.dataframe(breakdown_df, hide_index=True, use_container_width=True)
+
+    with col_right:
+        st.subheader("🎯 Sensitivity Matrix (Fair Value₀)")
+        st.caption("Rows: Success Odds (`P_success,t`) · Columns: Failure Dilution Haircut (`D%`)")
+        probs = [20, 35, 50, 65, 80]
+        dilutions = [20, 40, 60, 80]
+        matrix_data = {}
+        for d_col in dilutions:
+            col_vals = []
+            for p_row in probs:
+                ps = p_row / 100.0
+                pf = 1.0 - ps
+                dc = nav_0 * (d_col / 100.0)
+                fv = nav_0 + ((ps * mrv_t) - (pf * dc)) / discount_factor
+                col_vals.append(f"${fv:,.2f}")
+            matrix_data[f"D% = {d_col}%"] = col_vals
+        sens_df = pd.DataFrame(matrix_data, index=[f"P = {p}%" for p in probs])
+        st.dataframe(sens_df, use_container_width=True)
+
+
+with tab_watch:
+    st.subheader("📋 Multi-Stock Watchlist & Valuation Comparison")
+    st.caption("Add tickers below, import/export a CSV watchlist, or send your current sidebar stock straight to the table.")
+
+    if "watchlist_df" not in st.session_state:
+        st.session_state["watchlist_df"] = pd.DataFrame(
+            columns=[
+                "Ticker", "Milestone", "Price_P0", "NAV_0",
+                "P_Success_%", "MRV_t", "Dilution_%", "Discount_%", "Years_t"
+            ]
+        )
+
+    btn_col1, btn_col2, btn_col3 = st.columns([1.4, 1.4, 2])
+    with btn_col1:
+        if st.button("➕ Add Current Sidebar Stock", use_container_width=True):
+            tk_label = st.session_state["ticker"].strip().upper() or "CUSTOM"
+            new_row = pd.DataFrame([{
+                "Ticker": tk_label,
+                "Milestone": st.session_state["milestone_desc"] or "Next Milestone",
+                "Price_P0": round(current_price, 2),
+                "NAV_0": round(nav_0, 2),
+                "P_Success_%": int(p_success_pct),
+                "MRV_t": round(mrv_t, 2),
+                "Dilution_%": int(dilution_pct),
+                "Discount_%": round(discount_rate_pct, 1),
+                "Years_t": round(t, 2),
+            }])
+            st.session_state["watchlist_df"] = pd.concat(
+                [st.session_state["watchlist_df"], new_row], ignore_index=True
+            )
+            st.rerun()
+
+    with btn_col2:
+        if st.button("🗑️ Clear Watchlist", use_container_width=True):
+            st.session_state["watchlist_df"] = st.session_state["watchlist_df"].iloc[0:0]
+            st.rerun()
+
+    with btn_col3:
+        uploaded_csv = st.file_uploader("Upload Watchlist CSV", type=["csv"], label_visibility="collapsed")
+        if uploaded_csv is not None:
+            try:
+                loaded_df = pd.read_csv(uploaded_csv)
+                st.session_state["watchlist_df"] = loaded_df
+                st.success("Watchlist CSV loaded.")
+            except Exception as e:
+                st.error(f"Could not read CSV: {e}")
+
+    edited_df = st.data_editor(
+        st.session_state["watchlist_df"],
+        num_rows="dynamic",
+        use_container_width=True,
+        key="watchlist_editor",
+    )
+    st.session_state["watchlist_df"] = edited_df
+
+    if not edited_df.empty:
+        calc_rows = []
+        for _, row in edited_df.iterrows():
+            p0 = float(row.get("Price_P0", 0) or 0)
+            n0 = float(row.get("NAV_0", 0) or 0)
+            ps = float(row.get("P_Success_%", 50) or 50) / 100.0
+            mrv_val = float(row.get("MRV_t", 0) or 0)
+            d_val = float(row.get("Dilution_%", 50) or 50) / 100.0
+            r_val = float(row.get("Discount_%", 15) or 15) / 100.0
+            t_val = float(row.get("Years_t", 1) or 1)
+
+            dfac = (1.0 + r_val) ** t_val
+            fv0 = n0 + ((ps * mrv_val) - ((1.0 - ps) * (n0 * d_val))) / (dfac if dfac > 0 else 1.0)
+            upside_pct = ((fv0 - p0) / p0 * 100.0) if p0 > 0 else 0.0
+
+            calc_rows.append({
+                "Ticker": row.get("Ticker", ""),
+                "Milestone": row.get("Milestone", ""),
+                "Current Price P₀": round(p0, 2),
+                "NAV₀ Floor": round(n0, 2),
+                "Fair Value₀": round(fv0, 2),
+                "Bull Target": round(n0 + mrv_val, 2),
+                "Implied Upside %": round(upside_pct, 1),
+            })
+
+        results_df = pd.DataFrame(calc_rows)
+        st.subheader("📊 Ranked Valuation Comparison")
+        st.dataframe(results_df, hide_index=True, use_container_width=True)
+
+        chart_df = results_df.set_index("Ticker")[["NAV₀ Floor", "Current Price P₀", "Fair Value₀"]]
+        st.bar_chart(chart_df)
+
+        csv_bytes = edited_df.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="⬇️ Download Watchlist CSV",
+            data=csv_bytes,
+            file_name="mcav_watchlist.csv",
+            mime="text/csv",
+        )
