@@ -1,28 +1,126 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import yfinance as yf
+
+try:
+    import yfinance as yf
+    HAS_YF = True
+except ImportError:
+    yf = None
+    HAS_YF = False
 
 st.set_page_config(
-    page_title="Milestone Re-Valuation Stock Model",
+    page_title="Milestone Re-Valuation (MCAV) Stock Model",
     page_icon="📈",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-# ---------------------------------------------------------
-# Helper Functions
-# ---------------------------------------------------------
-@st.cache_data(ttl=600)
-def fetch_ticker_fundamentals(ticker_symbol: str):
-    """Fetch live price, cash, total debt, and shares outstanding from Yahoo Finance."""
-    symbol = ticker_symbol.strip().upper()
-    if not symbol:
-        return None, "Please enter a valid ticker symbol."
+# Custom CSS for clean cards and metrics
+st.markdown(
+    """
+    <style>
+    .metric-card {
+        background-color: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 16px;
+        text-align: center;
+    }
+    .metric-title {
+        font-size: 0.85rem;
+        color: #475569;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+    }
+    .metric-value {
+        font-size: 1.75rem;
+        font-weight: 700;
+        color: #0f172a;
+        margin: 6px 0;
+    }
+    .metric-sub {
+        font-size: 0.82rem;
+        color: #64748b;
+    }
+    .signal-under {
+        background-color: #dcfce7;
+        border: 1px solid #86efac;
+        color: #166534;
+        padding: 12px 16px;
+        border-radius: 8px;
+        font-weight: 600;
+        margin-bottom: 16px;
+    }
+    .signal-over {
+        background-color: #fee2e2;
+        border: 1px solid #fca5a5;
+        color: #991b1b;
+        padding: 12px 16px;
+        border-radius: 8px;
+        font-weight: 600;
+        margin-bottom: 16px;
+    }
+    .signal-fair {
+        background-color: #fef9c3;
+        border: 1px solid #fde047;
+        color: #854d0e;
+        padding: 12px 16px;
+        border-radius: 8px;
+        font-weight: 600;
+        margin-bottom: 16px;
+    }
+    .legend-box {
+        background-color: #f1f5f9;
+        border-left: 4px solid #3b82f6;
+        padding: 12px 16px;
+        border-radius: 6px;
+        font-size: 0.9rem;
+        color: #1e293b;
+        margin-bottom: 20px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def calculate_valuation(cash, debt, shares, p_success, mrv_t, dilution_pct, discount_rate, time_years):
+    nav_0 = (cash - debt) / shares if shares > 0 else 0.0
+    dilution_cost_t = nav_0 * dilution_pct
+    expected_upside = p_success * mrv_t
+    expected_dilution = (1.0 - p_success) * dilution_cost_t
+    net_expected_t = expected_upside - expected_dilution
+    discount_factor = (1.0 + discount_rate) ** time_years
+    pv_catalyst = net_expected_t / discount_factor if discount_factor > 0 else 0.0
+    fair_value_0 = nav_0 + pv_catalyst
+    bull_target = nav_0 + mrv_t
+    downside_floor = max(0.0, nav_0 - dilution_cost_t)
+    return {
+        "nav_0": nav_0,
+        "dilution_cost_t": dilution_cost_t,
+        "expected_upside": expected_upside,
+        "expected_dilution": expected_dilution,
+        "net_expected_t": net_expected_t,
+        "discount_factor": discount_factor,
+        "pv_catalyst": pv_catalyst,
+        "fair_value_0": fair_value_0,
+        "bull_target": bull_target,
+        "downside_floor": downside_floor,
+    }
+
+
+def fetch_yahoo_data(ticker_symbol):
+    if not HAS_YF:
+        return None, "yfinance is not installed. Please check requirements.txt."
+    clean_ticker = ticker_symbol.strip().upper()
+    if not clean_ticker:
+        return None, "Please enter a ticker symbol first."
     try:
-        tk = yf.Ticker(symbol)
+        tk = yf.Ticker(clean_ticker)
         info = tk.info or {}
 
-        # Current Price
         price = (
             info.get("currentPrice")
             or info.get("regularMarketPrice")
@@ -33,598 +131,506 @@ def fetch_ticker_fundamentals(ticker_symbol: str):
             if not hist.empty:
                 price = float(hist["Close"].iloc[-1])
 
-        if price is None or price <= 0:
-            return None, f"Could not retrieve a valid market price for '{symbol}'."
-
-        # Cash, Debt, and Shares
         total_cash = info.get("totalCash")
         total_debt = info.get("totalDebt")
         shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
 
-        # Fallback to quarterly/annual balance sheet if info fields are missing
-        if total_cash is None or total_debt is None or shares is None:
-            bs = tk.quarterly_balance_sheet
-            if bs is None or bs.empty:
-                bs = tk.balance_sheet
-            if bs is not None and not bs.empty:
-                latest_col = bs.columns[0]
+        # Fallback to quarterly balance sheet if info fields are missing
+        if total_cash is None or total_debt is None:
+            q_bs = tk.quarterly_balance_sheet
+            if q_bs is not None and not q_bs.empty:
+                latest_col = q_bs.columns[0]
                 if total_cash is None:
-                    for field in [
-                        "Cash Cash Equivalents And Short Term Investments",
-                        "Cash And Cash Equivalents",
-                        "Cash Financial",
-                    ]:
-                        if field in bs.index and pd.notna(bs.loc[field, latest_col]):
-                            total_cash = float(bs.loc[field, latest_col])
+                    for key in ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"]:
+                        if key in q_bs.index and pd.notna(q_bs.loc[key, latest_col]):
+                            total_cash = float(q_bs.loc[key, latest_col])
                             break
                 if total_debt is None:
-                    for field in ["Total Debt", "Long Term Debt And Capital Lease Obligation"]:
-                        if field in bs.index and pd.notna(bs.loc[field, latest_col]):
-                            total_debt = float(bs.loc[field, latest_col])
-                            break
-                if shares is None:
-                    for field in ["Ordinary Shares Number", "Share Issued"]:
-                        if field in bs.index and pd.notna(bs.loc[field, latest_col]):
-                            shares = float(bs.loc[field, latest_col])
+                    for key in ["Total Debt", "Long Term Debt", "Current Debt"]:
+                        if key in q_bs.index and pd.notna(q_bs.loc[key, latest_col]):
+                            total_debt = float(q_bs.loc[key, latest_col])
                             break
 
-        company_name = info.get("shortName") or info.get("longName") or symbol
+        if price is None and total_cash is None and shares is None:
+            return None, f"Could not find market or balance sheet data for '{clean_ticker}'."
+
         return {
-            "ticker": symbol,
-            "name": company_name,
-            "price": round(float(price), 2),
-            "cash": float(total_cash or 0.0),
-            "debt": float(total_debt or 0.0),
-            "shares": max(float(shares or 1.0), 1.0),
+            "ticker": clean_ticker,
+            "name": info.get("shortName") or info.get("longName") or clean_ticker,
+            "price": float(price) if price is not None else 0.0,
+            "cash": float(total_cash) if total_cash is not None else 0.0,
+            "debt": float(total_debt) if total_debt is not None else 0.0,
+            "shares": float(shares) if shares is not None else 1_000_000.0,
         }, None
-    except Exception as exc:
-        return None, f"Yahoo Finance lookup failed for '{symbol}': {exc}"
+    except Exception as e:
+        return None, f"Error fetching '{clean_ticker}': {str(e)}"
 
 
-def compute_valuation(nav0, p_success, mrv_t, d_pct, r_rate, t_years, current_price):
-    """Run the Milestone Re-Valuation Fair Value_0 model."""
-    p_fail = 1.0 - p_success
-    dilution_cost_t = nav0 * d_pct
-    expected_upside_t = p_success * mrv_t
-    expected_dilution_t = p_fail * dilution_cost_t
-    net_expected_t = expected_upside_t - expected_dilution_t
-    discount_factor = (1.0 + r_rate) ** t_years
-    pv_milestone = net_expected_t / discount_factor
+# Initialize Session State with neutral blank defaults
+if "ticker" not in st.session_state:
+    st.session_state.ticker = ""
+if "company_name" not in st.session_state:
+    st.session_state.company_name = ""
+if "current_price" not in st.session_state:
+    st.session_state.current_price = 0.0
+if "cash" not in st.session_state:
+    st.session_state.cash = 10_000_000.0
+if "debt" not in st.session_state:
+    st.session_state.debt = 0.0
+if "shares" not in st.session_state:
+    st.session_state.shares = 5_000_000.0
 
-    fair_value_0 = nav0 + pv_milestone
-    bull_target = nav0 + mrv_t
-    downside_floor = max(nav0 - dilution_cost_t, 0.0)
-    upside_vs_price = ((fair_value_0 - current_price) / current_price) if current_price > 0 else 0.0
-
-    return {
-        "nav0": nav0,
-        "p_fail": p_fail,
-        "dilution_cost_t": dilution_cost_t,
-        "expected_upside_t": expected_upside_t,
-        "expected_dilution_t": expected_dilution_t,
-        "net_expected_t": net_expected_t,
-        "discount_factor": discount_factor,
-        "pv_milestone": pv_milestone,
-        "fair_value_0": fair_value_0,
-        "bull_target": bull_target,
-        "downside_floor": downside_floor,
-        "upside_vs_price": upside_vs_price,
-    }
-
-
-def default_watchlist_df():
-    return pd.DataFrame(
+if "watchlist_df" not in st.session_state:
+    st.session_state.watchlist_df = pd.DataFrame(
         [
             {
                 "Ticker": "BYAH",
-                "Company / Catalyst": "Park Ha (Contract Rollout)",
+                "Milestone": "North America & AI Skincare Contracts",
                 "Current Price ($)": 2.36,
-                "NAV_0 ($)": 2.38,
-                "Success Odds (%)": 50.0,
-                "MRV_t ($)": 2.61,
+                "Cash ($)": 5657495.0,
+                "Debt ($)": 186331.0,
+                "Shares": 2298000.0,
+                "P_success (%)": 50.0,
+                "MRV_t ($/sh)": 2.61,
                 "Dilution Haircut (%)": 70,
                 "Time (Yrs)": 1.0,
                 "Discount Rate (%)": 15.0,
             },
             {
                 "Ticker": "RKLB",
-                "Company / Catalyst": "Rocket Lab (Neutron Launch)",
-                "Current Price ($)": 24.50,
-                "NAV_0 ($)": 1.15,
-                "Success Odds (%)": 75.0,
-                "MRV_t ($)": 34.00,
+                "Milestone": "Neutron First Launch & Backlog Scale",
+                "Current Price ($)": 25.00,
+                "Cash ($)": 500000000.0,
+                "Debt ($)": 400000000.0,
+                "Shares": 500000000.0,
+                "P_success (%)": 75.0,
+                "MRV_t ($/sh)": 38.00,
                 "Dilution Haircut (%)": 20,
                 "Time (Yrs)": 1.0,
-                "Discount Rate (%)": 14.0,
-            },
-            {
-                "Ticker": "RXRX",
-                "Company / Catalyst": "Recursion (Phase 2 Readout)",
-                "Current Price ($)": 7.20,
-                "NAV_0 ($)": 1.85,
-                "Success Odds (%)": 35.0,
-                "MRV_t ($)": 16.50,
-                "Dilution Haircut (%)": 50,
-                "Time (Yrs)": 0.75,
-                "Discount Rate (%)": 15.0,
+                "Discount Rate (%)": 12.0,
             },
         ]
     )
 
-
-# ---------------------------------------------------------
-# Initialize Session State
-# ---------------------------------------------------------
-defaults = {
-    "ticker_input": "BYAH",
-    "company_label": "Park Ha Biological Technology Co., Ltd.",
-    "current_price": 2.36,
-    "cash_input": 5_657_495.0,
-    "debt_input": 186_331.0,
-    "shares_input": 2_298_000.0,
-    "p_success_pct": 50,
-    "mrv_t": 2.61,
-    "d_pct": 70,
-    "t_years": 1.0,
-    "r_pct": 15.0,
-}
-for k, v in defaults.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
-
-if "watchlist_df" not in st.session_state:
-    st.session_state["watchlist_df"] = default_watchlist_df()
-
-# ---------------------------------------------------------
-# Header
-# ---------------------------------------------------------
-st.title("📈 Milestone Re-Valuation Stock Model")
-st.caption(
-    "A real-options valuation framework for clinical-stage biotechs, startups, and contract-driven growth stocks."
-)
-
-st.latex(
-    r"	ext{Fair Value}_0 = 	ext{NAV}_0 + rac{(P_{	ext{success}, t} 	imes 	ext{MRV}_t) - ((1 - P_{	ext{success}, t}) 	imes (	ext{NAV}_0 	imes D\%))}{(1 + r)^t}"
-)
-
-# ---------------------------------------------------------
-# Sidebar: Live Ticker Lookup & Single-Stock Inputs
-# ---------------------------------------------------------
+# Sidebar Controls
 with st.sidebar:
-    st.header("1. Live Yahoo Finance Fetch")
-    fetch_col1, fetch_col2 = st.columns([2, 1])
-    with fetch_col1:
-        ticker_query = st.text_input(
+    st.header("1. Live Ticker Lookup")
+    col_t1, col_t2 = st.columns([2.2, 1])
+    with col_t1:
+        ticker_input = st.text_input(
             "Ticker Symbol",
-            value=st.session_state["ticker_input"],
+            value=st.session_state.ticker,
+            placeholder="e.g., BYAH, RKLB, MRNA",
             label_visibility="collapsed",
-            placeholder="e.g., BYAH, RKLB, RXRX",
         )
-    with fetch_col2:
-        fetch_clicked = st.button("Fetch", use_container_width=True, type="primary")
+    with col_t2:
+        fetch_btn = st.button("Fetch", use_container_width=True)
 
-    if fetch_clicked:
-        with st.spinner(f"Fetching {ticker_query.upper()}..."):
-            data, err = fetch_ticker_fundamentals(ticker_query)
-        if err:
-            st.error(err)
-        else:
-            st.session_state["ticker_input"] = data["ticker"]
-            st.session_state["company_label"] = data["name"]
-            st.session_state["current_price"] = data["price"]
-            st.session_state["cash_input"] = data["cash"]
-            st.session_state["debt_input"] = data["debt"]
-            st.session_state["shares_input"] = data["shares"]
-            st.success(f"Loaded {data['ticker']} (${data['price']:.2f})")
+    if fetch_btn:
+        with st.spinner("Fetching Yahoo Finance data..."):
+            fetched, err = fetch_yahoo_data(ticker_input)
+            if err:
+                st.error(err)
+            else:
+                st.session_state.ticker = fetched["ticker"]
+                st.session_state.company_name = fetched["name"]
+                st.session_state.current_price = fetched["price"]
+                if fetched["cash"] > 0:
+                    st.session_state.cash = fetched["cash"]
+                st.session_state.debt = fetched["debt"]
+                if fetched["shares"] > 0:
+                    st.session_state.shares = fetched["shares"]
+                st.success(f"Loaded {fetched['ticker']}")
+                st.rerun()
 
     st.divider()
     st.header("2. Balance Sheet Floor (NAV₀)")
     current_price = st.number_input(
         "Current Market Price P₀ ($)",
-        min_value=0.01,
-        value=float(st.session_state["current_price"]),
-        step=0.05,
+        min_value=0.0,
+        value=float(st.session_state.current_price),
+        step=0.10,
         format="%.2f",
     )
     cash = st.number_input(
         "Cash & Short-Term Investments ($)",
         min_value=0.0,
-        value=float(st.session_state["cash_input"]),
-        step=100_000.0,
+        value=float(st.session_state.cash),
+        step=500_000.0,
         format="%.0f",
     )
     debt = st.number_input(
         "Total Debt ($)",
         min_value=0.0,
-        value=float(st.session_state["debt_input"]),
-        step=50_000.0,
+        value=float(st.session_state.debt),
+        step=100_000.0,
         format="%.0f",
     )
     shares = st.number_input(
-        "Fully Diluted Shares",
+        "Diluted Shares Outstanding",
         min_value=1.0,
-        value=float(st.session_state["shares_input"]),
-        step=50_000.0,
+        value=float(st.session_state.shares),
+        step=100_000.0,
         format="%.0f",
     )
 
-    nav0 = max((cash - debt) / shares, 0.0)
-    st.info(f"**Calculated NAV₀:** ${nav0:,.2f} / share")
-
     st.divider()
-    st.header("3. Milestone & Dilution Inputs")
+    st.header("3. Milestone & Risk Inputs")
     p_success_pct = st.slider(
         "Milestone Success Odds (P_success,t)",
         min_value=5,
         max_value=95,
-        value=int(st.session_state["p_success_pct"]),
+        value=50,
         step=5,
         format="%d%%",
     )
     mrv_t = st.number_input(
         "Milestone Re-Valuation Upside MRV_t ($/sh)",
         min_value=0.0,
-        value=float(st.session_state["mrv_t"]),
+        value=5.00,
         step=0.25,
         format="%.2f",
-        help="Incremental per-share value added ABOVE NAV_0 if the milestone succeeds.",
+        help="Incremental per-share upside added above NAV₀ if the milestone succeeds.",
     )
-    d_pct = st.select_slider(
-        "Failure Dilution Haircut (D% in 10% steps)",
+    dilution_step = st.select_slider(
+        "Failure Dilution Haircut (D% of NAV₀)",
         options=[10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
-        value=int(st.session_state["d_pct"]),
+        value=50,
         format_func=lambda x: f"{x}%",
     )
-    t_years = st.slider(
+    time_years = st.number_input(
         "Time to Milestone t (Years)",
-        min_value=0.25,
-        max_value=5.0,
-        value=float(st.session_state["t_years"]),
+        min_value=0.1,
+        max_value=10.0,
+        value=1.0,
         step=0.25,
+        format="%.2f",
     )
-    r_pct = st.slider(
-        "Annual Discount Rate r (%)",
-        min_value=5.0,
-        max_value=30.0,
-        value=float(st.session_state["r_pct"]),
-        step=0.5,
-        format="%.1f%%",
+    discount_pct = st.slider(
+        "Annual Discount Rate (r)",
+        min_value=5,
+        max_value=30,
+        value=15,
+        step=1,
+        format="%d%%",
     )
 
-# ---------------------------------------------------------
-# Main Navigation Tabs
-# ---------------------------------------------------------
-tab_single, tab_watchlist, tab_rubric = st.tabs(
-    [
-        "🎯 Single-Stock Analyzer",
-        "📊 Multi-Stock Comparison Watchlist",
-        "📘 Dilution Rubric & Formula Guide",
-    ]
+# Main Header & Clean LaTeX Formula Display
+st.title("📈 Milestone Re-Valuation (MCAV) Stock Model")
+st.caption(
+    "A real-options valuation framework for clinical biotechs, startups, and contract-driven growth stocks."
 )
 
-# =========================================================
-# TAB 1: Single-Stock Analyzer
-# =========================================================
+st.latex(
+    r"	ext{Fair Value}_0 = 	ext{NAV}_0 + rac{(P_{	ext{success}, t} 	imes 	ext{MRV}_t) - ((1 - P_{	ext{success}, t}) 	imes (	ext{NAV}_0 	imes D\%))}{(1 + r)^t}"
+)
+
+st.markdown(
+    """
+    <div class="legend-box">
+        <strong>Formula Guide:</strong>
+        &nbsp;<code>NAV₀</code> = Net Cash Floor per share today &nbsp;|&nbsp;
+        <code>P_success,t</code> = Odds of hitting milestone at time <i>t</i> &nbsp;|&nbsp;
+        <code>MRV_t</code> = Incremental upside ($/sh) if milestone succeeds &nbsp;|&nbsp;
+        <code>D%</code> = Dilution haircut (% of NAV₀ lost on failure) &nbsp;|&nbsp;
+        <code>r</code> = Annual discount rate &nbsp;|&nbsp;
+        <code>t</code> = Years to milestone
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Tabs
+tab_single, tab_watchlist, tab_rubric = st.tabs(
+    ["🎯 Single-Stock Analyzer", "📊 Multi-Stock Comparison Watchlist", "📘 Dilution Haircut Rubric"]
+)
+
 with tab_single:
-    res = compute_valuation(
-        nav0=nav0,
+    display_ticker = ticker_input.strip().upper() or st.session_state.ticker or "Custom Stock"
+    header_label = (
+        f"{st.session_state.company_name} ({display_ticker})"
+        if st.session_state.company_name and display_ticker == st.session_state.ticker
+        else display_ticker
+    )
+    st.subheader(f"Valuation Output: {header_label}")
+
+    res = calculate_valuation(
+        cash=cash,
+        debt=debt,
+        shares=shares,
         p_success=p_success_pct / 100.0,
         mrv_t=mrv_t,
-        d_pct=d_pct / 100.0,
-        r_rate=r_pct / 100.0,
-        t_years=t_years,
-        current_price=current_price,
-    )
-
-    st.subheader(f"{st.session_state['ticker_input'].upper()} — {st.session_state['company_label']}")
-
-    # Three-Scenario Output Cards
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric(
-        label="🚀 Bull Target (If Milestone Hits)",
-        value=f"${res['bull_target']:,.2f}",
-        delta=f"{((res['bull_target'] - current_price) / current_price):+.1%} vs P₀",
-    )
-    c2.metric(
-        label="⚖️ Risk-Adjusted Fair Value₀",
-        value=f"${res['fair_value_0']:,.2f}",
-        delta=f"{res['upside_vs_price']:+.1%} vs P₀",
-    )
-    c3.metric(
-        label="🛡️ Downside Floor (If Misses)",
-        value=f"${res['downside_floor']:,.2f}",
-        delta=f"{((res['downside_floor'] - current_price) / current_price):+.1%} vs P₀",
-    )
-    c4.metric(
-        label="💵 Baseline Cash Floor (NAV₀)",
-        value=f"${nav0:,.2f}",
-        delta=f"{(nav0 / current_price):.1%} of P₀",
-        delta_color="off",
+        dilution_pct=dilution_step / 100.0,
+        discount_rate=discount_pct / 100.0,
+        time_years=time_years,
     )
 
     # Valuation Signal Banner
-    if res["fair_value_0"] > current_price * 1.05:
-        st.success(
-            f"**UNDERVALUED SIGNAL:** Fair Value₀ (**${res['fair_value_0']:,.2f}**) is **{res['upside_vs_price']:+.1%}** above current market price (**${current_price:,.2f}**)."
-        )
-    elif res["fair_value_0"] < current_price * 0.95:
-        st.error(
-            f"**OVERVALUED SIGNAL:** Fair Value₀ (**${res['fair_value_0']:,.2f}**) is **{res['upside_vs_price']:+.1%}** below current market price (**${current_price:,.2f}**)."
-        )
+    if current_price > 0:
+        diff_pct = ((res["fair_value_0"] - current_price) / current_price) * 100.0
+        if diff_pct >= 10.0:
+            st.markdown(
+                f'<div class="signal-under">🟢 UNDERVALUED SIGNAL: Fair Value₀ (${res["fair_value_0"]:.2f}) is +{diff_pct:.1f}% above Current Market Price P₀ (${current_price:.2f}).</div>',
+                unsafe_allow_html=True,
+            )
+        elif diff_pct <= -10.0:
+            st.markdown(
+                f'<div class="signal-over">🔴 OVERVALUED SIGNAL: Fair Value₀ (${res["fair_value_0"]:.2f}) is {diff_pct:.1f}% below Current Market Price P₀ (${current_price:.2f}).</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f'<div class="signal-fair">🟡 FAIRLY PRICED: Fair Value₀ (${res["fair_value_0"]:.2f}) is within ±10% ({diff_pct:+.1f}%) of Current Market Price P₀ (${current_price:.2f}).</div>',
+                unsafe_allow_html=True,
+            )
     else:
-        st.warning(
-            f"**FAIRLY PRICED:** Fair Value₀ (**${res['fair_value_0']:,.2f}**) trades within ±5% of current market price (**${current_price:,.2f}**)."
+        st.info("Enter a Current Market Price P₀ in the sidebar (or fetch a ticker) to see the Buy/Overvalued comparison signal.")
+
+    # Three-Scenario Dashboard
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <div class="metric-title">1. Net Cash Floor (NAV₀)</div>
+                <div class="metric-value">${res['nav_0']:.2f}</div>
+                <div class="metric-sub">Balance sheet anchor today</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
+    with c2:
+        st.markdown(
+            f"""
+            <div class="metric-card" style="border: 2px solid #3b82f6; background-color: #eff6ff;">
+                <div class="metric-title" style="color: #1d4ed8;">2. Fair Value₀</div>
+                <div class="metric-value" style="color: #1e3a8a;">${res['fair_value_0']:.2f}</div>
+                <div class="metric-sub">Risk-adjusted intrinsic value</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c3:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <div class="metric-title">3. Bull Target (100% Hit)</div>
+                <div class="metric-value" style="color: #15803d;">${res['bull_target']:.2f}</div>
+                <div class="metric-sub">NAV₀ + full MRV_t upside</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c4:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <div class="metric-title">4. Downside Floor (Miss)</div>
+                <div class="metric-value" style="color: #b91c1c;">${res['downside_floor']:.2f}</div>
+                <div class="metric-sub">NAV₀ minus {dilution_step}% dilution</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.write("")
 
     # Heavy-Lifting Split Bar
     if res["fair_value_0"] > 0:
-        nav_share = min(max(nav0 / res["fair_value_0"], 0.0), 1.0)
-        milestone_share = 1.0 - nav_share
+        nav_weight = max(0.0, min(100.0, (res["nav_0"] / res["fair_value_0"]) * 100.0))
+        catalyst_weight = 100.0 - nav_weight
         st.markdown(
-            f"**Where the Valuation Heavy Lifting Lives:** `{nav_share:.1%}` Balance Sheet Floor (`NAV₀`) vs. `{milestone_share:.1%}` Discounted Milestone Value"
+            f"**Heavy-Lifting Breakdown:** `{nav_weight:.1f}%` Hard Cash Floor (`NAV₀`) &nbsp;|&nbsp; `{catalyst_weight:.1f}%` Future Milestone Gains (`PV of Catalyst`)"
         )
-        st.progress(nav_share)
+        st.progress(int(round(nav_weight)))
 
     st.divider()
 
-    col_left, col_right = st.columns([1, 1.3])
+    # Step-by-Step Math & Sensitivity Matrix
+    col_left, col_right = st.columns([1, 1.2])
+
     with col_left:
-        st.markdown("#### Step-by-Step Formula Breakdown")
-        breakdown_df = pd.DataFrame(
-            {
-                "Component": [
-                    "1. Baseline Cash Floor (NAV₀)",
-                    "2. Bull Case Expected Upside (P_success × MRV_t)",
-                    "3. Failure Dilution Cost (NAV₀ × D%)",
-                    "4. Bear Case Expected Drag ((1 - P) × Dilution Cost)",
-                    "5. Net Expected Outcome at Time t",
-                    "6. Discount Factor (1 + r)^t",
-                    "7. Present Value of Milestone",
-                    "8. Final Risk-Adjusted Fair Value₀",
-                ],
-                "Value ($/sh)": [
-                    f"${nav0:,.2f}",
-                    f"+${res['expected_upside_t']:,.2f}",
-                    f"${res['dilution_cost_t']:,.2f}",
-                    f"-${res['expected_dilution_t']:,.2f}",
-                    f"${res['net_expected_t']:,.2f}",
-                    f"{res['discount_factor']:.3f}x",
-                    f"${res['pv_milestone']:,.2f}",
-                    f"${res['fair_value_0']:,.2f}",
-                ],
-            }
+        st.subheader("Step-by-Step Calculation")
+        steps_df = pd.DataFrame(
+            [
+                {"Component": "Baseline Net Cash Floor (NAV₀)", "Value ($/sh)": f"${res['nav_0']:.2f}"},
+                {"Component": f"Failure Dilution Cost (NAV₀ × {dilution_step}%)", "Value ($/sh)": f"${res['dilution_cost_t']:.2f}"},
+                {"Component": f"Expected Bull Upside ({p_success_pct}% × MRV_t)", "Value ($/sh)": f"+${res['expected_upside']:.2f}"},
+                {"Component": f"Expected Bear Dilution ({100 - p_success_pct}% × Cost)", "Value ($/sh)": f"-${res['expected_dilution']:.2f}"},
+                {"Component": f"Net Expected Catalyst Value at t = {time_years}y", "Value ($/sh)": f"${res['net_expected_t']:.2f}"},
+                {"Component": f"Present Value of Catalyst (discounted @ {discount_pct}%)", "Value ($/sh)": f"${res['pv_catalyst']:.2f}"},
+                {"Component": "Final Risk-Adjusted Fair Value₀", "Value ($/sh)": f"${res['fair_value_0']:.2f}"},
+            ]
         )
-        st.dataframe(breakdown_df, hide_index=True, use_container_width=True)
+        st.table(steps_df)
+
+        if st.button("➕ Add Current Stock to Watchlist", use_container_width=True):
+            new_row = pd.DataFrame(
+                [
+                    {
+                        "Ticker": display_ticker,
+                        "Milestone": "Custom Milestone",
+                        "Current Price ($)": current_price,
+                        "Cash ($)": cash,
+                        "Debt ($)": debt,
+                        "Shares": shares,
+                        "P_success (%)": float(p_success_pct),
+                        "MRV_t ($/sh)": mrv_t,
+                        "Dilution Haircut (%)": int(dilution_step),
+                        "Time (Yrs)": time_years,
+                        "Discount Rate (%)": float(discount_pct),
+                    }
+                ]
+            )
+            st.session_state.watchlist_df = pd.concat(
+                [st.session_state.watchlist_df, new_row], ignore_index=True
+            )
+            st.success(f"Added {display_ticker} to the Multi-Stock Comparison Watchlist!")
 
     with col_right:
-        st.markdown("#### Sensitivity Matrix: Fair Value₀ ($/sh)")
-        st.caption("Rows = Milestone Success Odds (`P_success,t`) | Columns = Failure Dilution Haircut (`D%`)")
-
-        prob_grid = [0.20, 0.35, 0.50, 0.65, 0.80]
-        dil_grid = [0.10, 0.30, 0.50, 0.70, 0.90]
+        st.subheader("Sensitivity Matrix: Fair Value₀ ($/sh)")
+        st.caption("Rows = Milestone Success Odds (P_success,t) | Columns = Dilution Haircut (D%)")
+        prob_grid = [20, 35, 50, 65, 80]
+        dil_grid = [20, 40, 60, 80]
         matrix_data = {}
         for d_val in dil_grid:
             col_vals = []
             for p_val in prob_grid:
-                fv = nav0 + (
-                    (p_val * mrv_t) - ((1.0 - p_val) * (nav0 * d_val))
-                ) / ((1.0 + (r_pct / 100.0)) ** t_years)
-                col_vals.append(round(fv, 2))
-            matrix_data[f"D% = {int(d_val * 100)}%"] = col_vals
+                sim = calculate_valuation(
+                    cash=cash,
+                    debt=debt,
+                    shares=shares,
+                    p_success=p_val / 100.0,
+                    mrv_t=mrv_t,
+                    dilution_pct=d_val / 100.0,
+                    discount_rate=discount_pct / 100.0,
+                    time_years=time_years,
+                )
+                col_vals.append(f"${sim['fair_value_0']:.2f}")
+            matrix_data[f"D% = {d_val}%"] = col_vals
+        sens_df = pd.DataFrame(matrix_data, index=[f"P = {p}%" for p in prob_grid])
+        st.dataframe(sens_df, use_container_width=True)
 
-        sens_df = pd.DataFrame(
-            matrix_data,
-            index=[f"P_success = {int(p * 100)}%" for p in prob_grid],
-        )
-        st.dataframe(sens_df.style.format("${:,.2f}"), use_container_width=True)
-
-# =========================================================
-# TAB 2: Multi-Stock Comparison Watchlist (with CSV Export/Import)
-# =========================================================
 with tab_watchlist:
     st.subheader("Multi-Stock Comparison Watchlist")
-    st.markdown(
-        "Compare multiple biotechs, startups, or contract-growth stocks side-by-side. Edit cells directly, fetch live prices, or import/export watchlists via CSV."
-    )
+    st.caption("Edit cells directly below, refresh live prices from Yahoo Finance, or export/import your watchlist via CSV.")
 
-    # Action Toolbar: Live Price Refresh, Reset, and CSV Import/Export
-    btn_col1, btn_col2, btn_col3 = st.columns([1.2, 1.2, 1.6])
+    btn_col1, btn_col2, btn_col3 = st.columns([1.2, 1.2, 2])
     with btn_col1:
-        refresh_prices = st.button("🔄 Refresh Live Prices (Yahoo Finance)", use_container_width=True)
+        if st.button("🔄 Refresh All Live Prices", use_container_width=True):
+            if not HAS_YF:
+                st.error("yfinance is not installed.")
+            else:
+                updated_df = st.session_state.watchlist_df.copy()
+                for idx, row in updated_df.iterrows():
+                    tk_sym = str(row["Ticker"]).strip()
+                    if tk_sym:
+                        fetched, err = fetch_yahoo_data(tk_sym)
+                        if fetched and fetched["price"] > 0:
+                            updated_df.at[idx, "Current Price ($)"] = fetched["price"]
+                st.session_state.watchlist_df = updated_df
+                st.success("Prices refreshed!")
+                st.rerun()
+
     with btn_col2:
-        reset_watchlist = st.button("↩️ Reset Default Watchlist", use_container_width=True)
-    with btn_col3:
-        csv_export = st.session_state["watchlist_df"].to_csv(index=False).encode("utf-8")
+        csv_bytes = st.session_state.watchlist_df.to_csv(index=False).encode("utf-8")
         st.download_button(
-            label="📥 Export Watchlist to CSV",
-            data=csv_export,
-            file_name="milestone_revaluation_watchlist.csv",
+            label="⬇️ Export Watchlist CSV",
+            data=csv_bytes,
+            file_name="mcav_watchlist.csv",
             mime="text/csv",
             use_container_width=True,
         )
 
-    # CSV Uploader Expander
-    with st.expander("📤 Import Custom Watchlist CSV"):
-        uploaded_csv = st.file_uploader(
-            "Upload a CSV previously exported from this app (or matching the column headers below):",
-            type=["csv"],
-        )
+    with btn_col3:
+        uploaded_csv = st.file_uploader("Upload Watchlist CSV", type=["csv"], label_visibility="collapsed")
         if uploaded_csv is not None:
             try:
-                imported_df = pd.read_csv(uploaded_csv)
-                required_cols = [
-                    "Ticker",
-                    "Company / Catalyst",
-                    "Current Price ($)",
-                    "NAV_0 ($)",
-                    "Success Odds (%)",
-                    "MRV_t ($)",
-                    "Dilution Haircut (%)",
-                    "Time (Yrs)",
-                    "Discount Rate (%)",
-                ]
-                missing_cols = [c for c in required_cols if c not in imported_df.columns]
-                if missing_cols:
-                    st.error(f"CSV is missing required columns: {', '.join(missing_cols)}")
-                else:
-                    if st.button("✅ Load Uploaded CSV into Watchlist", type="primary"):
-                        st.session_state["watchlist_df"] = imported_df[required_cols].copy()
-                        st.success("Watchlist updated from CSV!")
-                        st.rerun()
+                loaded_df = pd.read_csv(uploaded_csv)
+                st.session_state.watchlist_df = loaded_df
+                st.success("Watchlist imported!")
             except Exception as e:
-                st.error(f"Could not read CSV file: {e}")
+                st.error(f"Could not read CSV: {e}")
 
-    if reset_watchlist:
-        st.session_state["watchlist_df"] = default_watchlist_df()
-        st.rerun()
-
-    if refresh_prices:
-        df_copy = st.session_state["watchlist_df"].copy()
-        updated_count = 0
-        with st.spinner("Updating live stock prices from Yahoo Finance..."):
-            for idx, row in df_copy.iterrows():
-                sym = str(row["Ticker"]).strip().upper()
-                if sym:
-                    fetched, err = fetch_ticker_fundamentals(sym)
-                    if fetched and not err:
-                        df_copy.at[idx, "Current Price ($)"] = fetched["price"]
-                        updated_count += 1
-        st.session_state["watchlist_df"] = df_copy
-        st.success(f"Updated live prices for {updated_count} ticker(s).")
-
-    # Editable Input Grid
     edited_df = st.data_editor(
-        st.session_state["watchlist_df"],
+        st.session_state.watchlist_df,
         num_rows="dynamic",
         use_container_width=True,
-        column_config={
-            "Ticker": st.column_config.TextColumn("Ticker", required=True),
-            "Company / Catalyst": st.column_config.TextColumn("Company / Catalyst"),
-            "Current Price ($)": st.column_config.NumberColumn("Price P₀ ($)", min_value=0.01, format="$%.2f"),
-            "NAV_0 ($)": st.column_config.NumberColumn("NAV₀ ($)", min_value=0.0, format="$%.2f"),
-            "Success Odds (%)": st.column_config.NumberColumn("P_success (%)", min_value=0.0, max_value=100.0, format="%.0f%%"),
-            "MRV_t ($)": st.column_config.NumberColumn("MRV_t ($)", min_value=0.0, format="$%.2f"),
-            "Dilution Haircut (%)": st.column_config.SelectboxColumn(
-                "D% Haircut",
-                options=[10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
-                required=True,
-            ),
-            "Time (Yrs)": st.column_config.NumberColumn("Time t (Yrs)", min_value=0.1, max_value=10.0, step=0.25, format="%.2f"),
-            "Discount Rate (%)": st.column_config.NumberColumn("Rate r (%)", min_value=1.0, max_value=50.0, step=0.5, format="%.1f%%"),
-        },
         key="watchlist_editor",
     )
-    st.session_state["watchlist_df"] = edited_df
+    st.session_state.watchlist_df = edited_df
 
     # Compute Ranked Results
     if not edited_df.empty:
         results_rows = []
-        for _, row in edited_df.iterrows():
-            sym = str(row.get("Ticker", "")).strip().upper()
-            if not sym:
-                continue
-            p0 = float(row.get("Current Price ($)", 0.0) or 0.0)
-            n0 = float(row.get("NAV_0 ($)", 0.0) or 0.0)
-            ps = float(row.get("Success Odds (%)", 50.0) or 0.0) / 100.0
-            mrv = float(row.get("MRV_t ($)", 0.0) or 0.0)
-            d_h = float(row.get("Dilution Haircut (%)", 50.0) or 0.0) / 100.0
-            ty = float(row.get("Time (Yrs)", 1.0) or 1.0)
-            rr = float(row.get("Discount Rate (%)", 15.0) or 15.0) / 100.0
-
-            calc = compute_valuation(n0, ps, mrv, d_h, rr, ty, p0)
-            signal = (
-                "🟢 Undervalued"
-                if calc["fair_value_0"] > p0 * 1.05
-                else ("🔴 Overvalued" if calc["fair_value_0"] < p0 * 0.95 else "🟡 Fairly Priced")
+        for _, r in edited_df.iterrows():
+            calc = calculate_valuation(
+                cash=float(r.get("Cash ($)", 0.0)),
+                debt=float(r.get("Debt ($)", 0.0)),
+                shares=max(1.0, float(r.get("Shares", 1.0))),
+                p_success=float(r.get("P_success (%)", 50.0)) / 100.0,
+                mrv_t=float(r.get("MRV_t ($/sh)", 0.0)),
+                dilution_pct=float(r.get("Dilution Haircut (%)", 50.0)) / 100.0,
+                discount_rate=float(r.get("Discount Rate (%)", 15.0)) / 100.0,
+                time_years=float(r.get("Time (Yrs)", 1.0)),
             )
+            curr_p = float(r.get("Current Price ($)", 0.0))
+            upside_pct = ((calc["fair_value_0"] - curr_p) / curr_p * 100.0) if curr_p > 0 else 0.0
             results_rows.append(
                 {
-                    "Ticker": sym,
-                    "Company / Catalyst": row.get("Company / Catalyst", ""),
-                    "NAV₀ Floor": round(n0, 2),
-                    "Current Price P₀": round(p0, 2),
-                    "Downside Floor": round(calc["downside_floor"], 2),
-                    "Fair Value₀": round(calc["fair_value_0"], 2),
-                    "Bull Target": round(calc["bull_target"], 2),
-                    "Implied Upside (%)": round(calc["upside_vs_price"] * 100.0, 1),
-                    "Signal": signal,
+                    "Ticker": r.get("Ticker", ""),
+                    "Milestone": r.get("Milestone", ""),
+                    "NAV₀ Floor ($)": round(calc["nav_0"], 2),
+                    "Current Price P₀ ($)": round(curr_p, 2),
+                    "Fair Value₀ ($)": round(calc["fair_value_0"], 2),
+                    "Bull Target ($)": round(calc["bull_target"], 2),
+                    "Downside Floor ($)": round(calc["downside_floor"], 2),
+                    "Implied Edge (%)": round(upside_pct, 1),
                 }
             )
 
-        if results_rows:
-            ranked_df = pd.DataFrame(results_rows).sort_values(
-                by="Implied Upside (%)", ascending=False
-            )
+        ranked_df = pd.DataFrame(results_rows).sort_values(by="Implied Edge (%)", ascending=False)
+        st.subheader("Ranked Valuation Summary")
+        st.dataframe(ranked_df, use_container_width=True, hide_index=True)
 
-            st.markdown("#### Ranked Valuation Comparison")
-            st.dataframe(
-                ranked_df.style.format(
-                    {
-                        "NAV₀ Floor": "${:,.2f}",
-                        "Current Price P₀": "${:,.2f}",
-                        "Downside Floor": "${:,.2f}",
-                        "Fair Value₀": "${:,.2f}",
-                        "Bull Target": "${:,.2f}",
-                        "Implied Upside (%)": "{:+.1f}%",
-                    }
-                ),
-                hide_index=True,
-                use_container_width=True,
-            )
+        st.subheader("Visual Comparison: NAV₀ Floor vs. Current Price vs. Fair Value₀")
+        chart_df = ranked_df.set_index("Ticker")[
+            ["NAV₀ Floor ($)", "Current Price P₀ ($)", "Fair Value₀ ($)"]
+        ]
+        st.bar_chart(chart_df)
 
-            st.markdown("#### Visual Comparison: NAV₀ Floor vs. Market Price P₀ vs. Fair Value₀")
-            chart_df = ranked_df.set_index("Ticker")[
-                ["NAV₀ Floor", "Current Price P₀", "Fair Value₀"]
-            ]
-            st.bar_chart(chart_df, barmode="group")
-
-# =========================================================
-# TAB 3: Dilution Rubric & Formula Guide
-# =========================================================
 with tab_rubric:
-    st.subheader("10% Step Dilution Haircut Rubric (`D%`)")
+    st.subheader("10% Step Failure Dilution Haircut (D%) Rubric")
     st.markdown(
-        "Select your 10% step haircut based on **cash runway** and **management's historical financing behavior** in the latest 10-K/10-Q:"
+        "Use this rubric to select **D%** based on the company's **cash runway** and **historical share issuance habits** in its 10-K/10-Q:"
     )
     rubric_df = pd.DataFrame(
         [
             {
-                "D% Tier": "10% – 20%",
-                "Company Profile": "Fortress Balance Sheet / SpaceX-Style Leader",
-                "Runway & Financing History": "3+ years of cash runway or profitable operations; high valuation multiple means raising capital causes minimal equity dilution.",
+                "D% Step": "10% – 20%",
+                "Company Profile": "Fortress Balance Sheet / High-Multiple Leader",
+                "Runway & Dilution Criteria": "3+ years of cash runway, low burn, or high market cap relative to cash needs (minimal dilution if delayed).",
             },
             {
-                "D% Tier": "30% – 40%",
-                "Company Profile": "Healthy Clinical Biotech / Growth Co.",
-                "Runway & Financing History": "1.5–2.5 years of cash remaining; history of clean institutional offerings without toxic warrant coverage.",
+                "D% Step": "30% – 40%",
+                "Company Profile": "Healthy Clinical / Growth Firm",
+                "Runway & Dilution Criteria": "1.5–2.5 years of cash left; history of clean institutional offerings without heavy warrants.",
             },
             {
-                "D% Tier": "50% – 60%",
-                "Company Profile": "Average Pre-Readout Biotech",
-                "Runway & Financing History": "~1–1.5 years of cash; will need to raise money within 6–12 months of a trial miss at a 25%–35% discount.",
+                "D% Step": "50% – 60%",
+                "Company Profile": "Average Pre-Readout Biotech / Startup",
+                "Runway & Dilution Criteria": "1–1.5 years of cash; will need to raise money within 6–12 months of a miss at a standard 25%–35% discount.",
             },
             {
-                "D% Tier": "70% – 80%",
+                "D% Step": "70% – 80%",
                 "Company Profile": "Tight Runway / Serial Diluter",
-                "Runway & Financing History": "Under 12 months of cash or repeated history of discounted registered direct / PIPE offerings with heavy warrants.",
+                "Runway & Dilution Criteria": "Under 12 months of cash remaining, high burn rate, or history of discounted PIPEs and heavy warrant coverage.",
             },
             {
-                "D% Tier": "90% – 100%",
+                "D% Step": "90% – 100%",
                 "Company Profile": "Single-Asset / Existential Risk",
-                "Runway & Financing History": "One-drug company with <6 months of cash; milestone failure risks restructuring, reverse splits, or near-total equity wipeout.",
+                "Runway & Dilution Criteria": "One-product micro-cap with <6 months of cash; a trial miss likely triggers reverse splits or near-total wipeout.",
             },
         ]
     )
-    st.dataframe(rubric_df, hide_index=True, use_container_width=True)
-
-    st.divider()
-    st.subheader("Quick Variable Reference")
-    st.markdown(
-        """
-        * **`NAV₀` (Net Cash / Asset Floor Today):** `(Cash & Short-Term Investments − Total Debt) ÷ Fully Diluted Shares`. Anchors the model to tangible balance-sheet value right now (`t = 0`).
-        * **`P_success,t` (Milestone Success Odds):** Probability (`0%` to `100%`) that the upcoming clinical readout or commercial contract succeeds.
-        * **`MRV_t` (Milestone Re-Valuation):** Incremental per-share value **above `NAV₀`** unlocked when the milestone succeeds.
-        * **`D%` (Failure Dilution Haircut):** 10% step percentage (`10%`–`100%`) of `NAV₀` destroyed if the milestone fails (`1 − P_success,t`) and management must issue discounted rescue shares.
-        * **`r` & `t` (Discount Rate & Time):** Discounts the future expected outcome at milestone time `t` (in years) back to today (`t = 0`).
-        """
-    )
+    st.table(rubric_df)
