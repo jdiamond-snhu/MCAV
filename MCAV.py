@@ -10,7 +10,7 @@ except ImportError:
     HAS_YF = False
 
 st.set_page_config(
-    page_title="Milestone Re-Valuation (MCAV) Stock Model",
+    page_title="Milestone Contingent Asset Valuation (MCAV) Stock Model",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
