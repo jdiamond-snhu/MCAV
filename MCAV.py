@@ -37,7 +37,7 @@ with st.expander("ℹ️ About the MCAV Model & Citation"):
     ```bibtex
     @techreport{Author2026_MCAV,
       author      = {Jeff Diamond},
-      title       = {Milestone Contingent Asset Valuation  (MCAV) Model: A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.Full Title of Your MCAV White Paper},
+      title       = {Milestone Contingent Asset Valuation (MCAV) Model: A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.Full Title of Your MCAV White Paper},
       institution = {SSRN Working Paper},
       year        = {2026},
       url         = {https://ssrn.com}
