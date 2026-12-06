@@ -24,7 +24,7 @@ st.latex(
 # --- TOP OF APP (Right below st.title) ---
 st.caption(
     "📄 **White Paper:** Forthcoming on SSRN | "
-    "💻 **Source Code:** [GitHub Repository](https://github.com) | "
+    "💻 **Source Code:** [GitHub Repository](https://github.com/jdiamond-snhu/MCAV) | "
     "🏷️ **Version:** v1.0"
 )
 
