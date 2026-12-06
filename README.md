@@ -7,7 +7,7 @@ An interactive **Streamlit** valuation application built around a **real-options
 
 ## 🧮 Core Valuation Formula
 
-$$\text{Fair Value}_0 = \text{NAV}_0 + \frac{(P_{\text{success}, t} \times \text{MRV}_t) - ((1 - P_{\text{success}, t}) \times (\text{NAV}_0 \times D\%))}{(1 + r)^t}$$
+$$\text{Fair Value}_0 = \text{NAV}_0 + \frac{(P_{\text{success}, t} \times \text{MRV}_t) - ((1 - P_{\text{success}, t}) \times (\text{NAV}_0 \times D%\%))}{(1 + r)^t}$$
 
 ### Variable Definitions
 
