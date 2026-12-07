@@ -24,7 +24,7 @@ st.latex(
 
 # --- TOP OF APP (Right below st.title) ---
 st.caption(
-    "📄 **White Paper:** [Milestone Contingent Asset Valuation (SSRN)](https://ssrn.com) | "
+    "📄 **White Paper:** [Milestone Contingent Asset Valuation (SSRN)](https://papers.ssrn.com/Sol3/Cf_Dev/AbsByAuth.cfm?per_id=14228088) | "
     "💻 **Source Code:** [GitHub Repository](https://github.com/jdiamond-snhu/MCAV) | "
     "🏷️ **Version:** v1.0"
 )
@@ -41,7 +41,7 @@ with st.expander("ℹ️ About the MCAV Model & Citation"):
       institution = {SSRN Working Paper},
       year        = {2026},
       number      = {7794298}, 
-      url         = {https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7794298}
+      url         = {https://papers.ssrn.com/Sol3/Cf_Dev/AbsByAuth.cfm?per_id=14228088}
     }
     ```
     """)
