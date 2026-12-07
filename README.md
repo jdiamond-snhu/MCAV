@@ -37,9 +37,9 @@ $$\text{Fair Value}_0 = \text{NAV}_0 + \frac{(P_{\text{success}, t} \times \text
 ### Run Locally
 ```bash
 git clone https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git
-cd YOUR_REPO_NAME
+cd jdiamond-snhu/MCAV
 pip install -r requirements.txt
-streamlit run app.py
+streamlit run MACV.py
 ```
 
 ### Deploy on Streamlit Community Cloud
@@ -54,7 +54,7 @@ streamlit run app.py
   institution = {SSRN Working Paper},
   year        = {2026},
   number      = {7794298}, 
-  url         = {[https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7794298]}
+  url         = {https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7794298}
 }
 ## ⚠️ Disclaimer
 This tool is provided for educational and analytical modeling purposes only and does not constitute financial or investment advice.
