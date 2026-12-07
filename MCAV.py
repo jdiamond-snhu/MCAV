@@ -32,7 +32,7 @@ st.caption(
 with st.expander("ℹ️ About the MCAV Model & Citation"):
     st.markdown("""
     **Overview:** This application implements the methodology detailed in the accompanying MCAV white paper. 
-    *)*
+    **
     
     **Suggested Citation:**
     ```bibtex
