@@ -48,7 +48,14 @@ streamlit run app.py
 3. Click **New app**, select your repository and branch, set **Main file path** to `app.py`, and click **Deploy**.
 
 ---
-
+@techreport{DiamondMCAV2026,
+  author      = {Jeff Diamond},
+  title       = {Milestone Contingent Asset Valuation (MCAV) Model: A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.},
+  institution = {SSRN Working Paper},
+  year        = {2026},
+  number      = {7794298}, 
+  url         = {https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7794298}
+}
 ## ⚠️ Disclaimer
 This tool is provided for educational and analytical modeling purposes only and does not constitute financial or investment advice.
 
