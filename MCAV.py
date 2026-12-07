@@ -10,6 +10,7 @@ st.set_page_config(
 )
 
 st.title("📈 Milestone Contingent Asset Valuation (MCAV) Model")
+st.write(A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.)
 st.markdown(
     """
     Evaluate pre-revenue clinical biotechs, startups, and contract-driven growth stocks by anchoring 
@@ -37,9 +38,10 @@ with st.expander("ℹ️ About the MCAV Model & Citation"):
     ```bibtex
     @techreport{Author2026_MCAV,
       author      = {Jeff Diamond},
-      title       = {Milestone Contingent Asset Valuation (MCAV) Model: A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.Full Title of Your MCAV White Paper},
+      title       = {Milestone Contingent Asset Valuation (MCAV) Model: A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.},
       institution = {SSRN Working Paper},
       year        = {2026},
+      number      = {7794298}, 
       url         = {https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7794298}
     }
     ```
