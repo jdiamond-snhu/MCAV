@@ -11,7 +11,7 @@ st.set_page_config(
 
 st.title("📈 Milestone Contingent Asset Valuation (MCAV) Model")
 st.write("A NAV anchored Framework for Calculating Pricing of Pre-Revenue Equities.")
-st.write("**How to use:** Enter an asset ticker symbol and choose either Stock Price for a basic calculation, or Balance Sheet for more user inputs.")
+st.write("**How to use:** Enter an asset ticker symbol and then choose either NAV via Balance Sheet for more user inputs, or NAV via current share price for the basic calculation.")
 st.markdown(
     """
     Evaluate pre-revenue clinical biotechs, startups, and contract-driven growth stocks by anchoring 
